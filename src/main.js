@@ -98,17 +98,67 @@ function relativeTime(iso) {
   return dubaiParts(iso).date;
 }
 
+const TRACKING_PARAMS = new Set([
+  "s",
+  "t",
+  "ref",
+  "ref_src",
+  "ref_url",
+  "igsh",
+  "igshid",
+  "fbclid",
+  "gclid",
+  "si",
+  "feature",
+  "twclid",
+  "mc_cid",
+  "mc_eid",
+  "mibextid",
+]);
+
+function stripTracking(url) {
+  for (const key of [...url.searchParams.keys()]) {
+    const lower = key.toLowerCase();
+    if (TRACKING_PARAMS.has(lower) || lower.startsWith("utm_")) url.searchParams.delete(key);
+  }
+  if (![...url.searchParams.keys()].length) url.search = "";
+  return url;
+}
+
 function normalizeLink(raw) {
   const value = String(raw || "").trim();
   if (!value) return "";
   const withProto = /^https?:\/\//i.test(value) ? value : `https://${value}`;
   try {
     const url = new URL(withProto);
-    if (url.protocol === "http:" || url.protocol === "https:") return url.href;
+    if (url.protocol === "http:" || url.protocol === "https:") return stripTracking(url).href;
   } catch {
     return "";
   }
   return "";
+}
+
+function linksMatch(a, b) {
+  const left = normalizeLink(a);
+  const right = normalizeLink(b);
+  if (left && right) return left === right;
+  return String(a || "").trim() === String(b || "").trim() && Boolean(String(a || "").trim());
+}
+
+function noteFromEntry(text, link) {
+  const note = String(text || "").trim();
+  if (!note) return "";
+  if (link && (linksMatch(note, link) || looksLikeUrl(note) && linksMatch(note, link))) return "";
+  if (!link && looksLikeUrl(note) && extractHttpUrl(note) === note) return "";
+  const extracted = extractHttpUrl(note);
+  if (link && extracted && note === extracted && linksMatch(extracted, link)) return "";
+  return note;
+}
+
+function tidyEntry(entry) {
+  const link = normalizeLink(entry.link || "");
+  const text = noteFromEntry(entry.text, link || entry.link);
+  return { ...entry, link, text };
 }
 
 function decodeParam(value) {
@@ -205,29 +255,80 @@ function hostOf(link) {
   }
 }
 
-function linkTitle(link) {
+function xPostInfo(link) {
   try {
     const url = new URL(link);
+    const host = url.hostname.replace(/^www\./, "").replace(/^mobile\./, "");
+    if (host !== "x.com" && host !== "twitter.com") return null;
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts.length >= 3 && parts[1] === "status" && /^\d+$/.test(parts[2]) && parts[0] !== "i") {
+      return { handle: parts[0], id: parts[2], host: "x.com" };
+    }
+    if (parts[0] === "i" && parts[1] === "status" && parts[2]) {
+      return { handle: "", id: parts[2], host: "x.com" };
+    }
+    return { handle: parts[0] && parts[0] !== "i" ? parts[0] : "", id: "", host: "x.com" };
+  } catch {
+    return null;
+  }
+}
+
+function shortLinkDisplay(link) {
+  const x = xPostInfo(link);
+  if (x?.handle && x.id) return `x.com/${x.handle}/status/…`;
+  if (x?.handle) return `x.com/${x.handle}`;
+  try {
+    const url = new URL(normalizeLink(link) || link);
     const host = url.hostname.replace(/^www\./, "");
-    const path = `${url.pathname}${url.search}`.replace(/\/$/, "");
-    return path ? `${host}${path}` : host;
+    const path = url.pathname.replace(/\/$/, "");
+    if (!path) return host;
+    const short = path.length > 28 ? `${path.slice(0, 26)}…` : path;
+    return `${host}${short}`;
   } catch {
     return link;
   }
 }
 
+function linkCardTitle(link) {
+  const x = xPostInfo(link);
+  if (x?.handle) return `@${x.handle}`;
+  return hostOf(normalizeLink(link) || link);
+}
+
+function xLogo(size = 18) {
+  return `<svg class="x-logo" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>`;
+}
+
+function linkGlyph(link) {
+  if (xPostInfo(link)) {
+    return `<span class="link-glyph x">${xLogo(16)}</span>`;
+  }
+  const host = hostOf(normalizeLink(link) || link);
+  return `<span class="link-glyph">
+    <img class="link-favicon" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&amp;sz=64" alt="" width="18" height="18" />
+    ${icon("link", 16)}
+  </span>`;
+}
+
+function renderLinkCard(link) {
+  const href = normalizeLink(link) || link;
+  return `<a class="link-card" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">
+    ${linkGlyph(href)}
+    <span class="link-copy">
+      <span class="link-title">${escapeHtml(linkCardTitle(href))}</span>
+      <span class="link-sub">${escapeHtml(shortLinkDisplay(href))}</span>
+    </span>
+  </a>`;
+}
+
 function renderPost(entry, { selectable = false } = {}) {
   const meta = TYPE_META[entry.type] || TYPE_META.idea;
   const selected = state.selected.has(entry.id);
-  const link = entry.link
-    ? `<a class="link-chip" href="${escapeHtml(entry.link)}" target="_blank" rel="noopener noreferrer">
-        ${icon("link", 16)}
-        <span>
-          <span class="path">${escapeHtml(linkTitle(entry.link))}</span>
-          <span class="host">${escapeHtml(hostOf(entry.link))}</span>
-        </span>
-      </a>`
-    : "";
+  const note = noteFromEntry(entry.text, entry.link);
+  const body = note
+    ? `<p class="post-text">${escapeHtml(note)}</p>`
+    : `<p class="post-text muted">No note yet</p>`;
+  const link = entry.link ? renderLinkCard(entry.link) : "";
   const tags = (entry.tags || []).length
     ? `<div class="tags">${entry.tags.map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}</div>`
     : "";
@@ -246,7 +347,7 @@ function renderPost(entry, { selectable = false } = {}) {
         <span class="grow"></span>
         <button class="more-btn" data-more="1" aria-label="More">${icon("ellipsis", 18)}</button>
       </div>
-      <p class="post-text">${escapeHtml(entry.text || (entry.link ? entry.link : ""))}</p>
+      ${body}
       ${link}
       ${tags}
       <span class="post-date">${escapeHtml(formatDubai(entry.createdAt))} GST</span>
@@ -380,8 +481,9 @@ function openCapture({ type = "idea", text = "", link = "", tags = "", editingId
   state.editingId = editingId;
   $("captureTitle").textContent = editingId ? `Edit ${TYPE_META[state.captureType].label}` : TYPE_META[state.captureType].label;
   $("saveCapture").textContent = editingId ? "Save" : "Save";
-  $("captureText").value = text;
-  $("captureLink").value = link;
+  const cleanedLink = normalizeLink(link) || String(link || "").trim();
+  $("captureText").value = noteFromEntry(text, cleanedLink || link);
+  $("captureLink").value = cleanedLink;
   $("captureTags").value = Array.isArray(tags) ? tags.join(", ") : tags;
   fillTypeSwitch();
   renderTagSuggest();
@@ -392,8 +494,8 @@ function openCapture({ type = "idea", text = "", link = "", tags = "", editingId
 }
 
 async function saveCapture() {
-  const text = $("captureText").value.trim();
   const link = normalizeLink($("captureLink").value);
+  const text = noteFromEntry($("captureText").value, link);
   const tags = parseTags($("captureTags").value);
   if (!text && !link) {
     toast("Add a note or a link");
@@ -444,7 +546,14 @@ function openConfirm({ title, text, ok, mode, id = null }) {
 }
 
 async function refresh() {
-  state.entries = await getAllEntries();
+  const rows = await getAllEntries();
+  const next = [];
+  for (const entry of rows) {
+    const tidy = tidyEntry(entry);
+    if (tidy.link !== entry.link || tidy.text !== entry.text) await putEntry(tidy);
+    next.push(tidy);
+  }
+  state.entries = next;
   renderTimelines();
 }
 
@@ -549,7 +658,7 @@ function normalizeImported(raw) {
     return {
       id: item.id || newId(),
       type,
-      text: String(item.text || ""),
+      text: noteFromEntry(item.text || "", item.link || item.url || ""),
       link: normalizeLink(item.link || item.url || ""),
       tags: Array.isArray(item.tags) ? item.tags.map(String) : parseTags(item.tags || ""),
       createdAt,
@@ -618,6 +727,8 @@ async function handleCaptureUrl() {
     const fromText = extractHttpUrl(text);
     if (fromText) link = fromText;
   }
+  link = normalizeLink(link) || link;
+  text = noteFromEntry(text, link);
   const autosave = params.get("save") === "1";
   if (!type && !text && !link) return;
   history.replaceState({}, "", location.pathname);
@@ -646,6 +757,14 @@ async function handleCaptureUrl() {
 }
 
 function bind() {
+  document.addEventListener(
+    "error",
+    (event) => {
+      const img = event.target;
+      if (img?.classList?.contains("link-favicon")) img.dataset.failed = "1";
+    },
+    true
+  );
   $("themeBtn").addEventListener("click", () => applyTheme(currentTheme() === "dark" ? "light" : "dark"));
   $("themeSwitch").addEventListener("click", () => applyTheme(currentTheme() === "dark" ? "light" : "dark"));
   $("fab").addEventListener("click", openTypeSheet);
@@ -663,8 +782,8 @@ function bind() {
     if (!entry) return;
     openCapture({
       type: entry.type,
-      text: entry.text,
-      link: entry.link,
+      text: noteFromEntry(entry.text, entry.link),
+      link: normalizeLink(entry.link) || entry.link,
       tags: entry.tags,
       editingId: entry.id,
     });
