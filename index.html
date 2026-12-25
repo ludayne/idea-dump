@@ -121,7 +121,7 @@
               <span class="settings-icon" data-icon="circle-help"></span>
               <span class="settings-copy">
                 <strong>Share from other apps</strong>
-                <small>iPhone Shortcut for the Share sheet</small>
+                <small>Copy a link from X, then Paste</small>
               </span>
               <span class="chevron"></span>
             </button>
@@ -224,10 +224,11 @@
           placeholder="What's on your mind?"
           maxlength="4000"
         ></textarea>
-        <label class="field">
+        <div class="field link-field">
           <span>Link</span>
           <input id="captureLink" type="url" inputmode="url" placeholder="Optional URL" />
-        </label>
+          <button type="button" class="paste-pill" id="pasteLinkBtn">Paste</button>
+        </div>
         <label class="field">
           <span>Tags</span>
           <input id="captureTags" type="text" placeholder="comma, separated, tags" autocomplete="off" />

@@ -111,6 +111,46 @@ function normalizeLink(raw) {
   return "";
 }
 
+function decodeParam(value) {
+  let current = String(value || "");
+  for (let i = 0; i < 3; i += 1) {
+    try {
+      const next = decodeURIComponent(current.replace(/\+/g, "%20"));
+      if (next === current) break;
+      current = next;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+function extractHttpUrl(text) {
+  const match = String(text || "").match(/https?:\/\/[^\s<>"']+/i);
+  if (!match) return "";
+  return match[0].replace(/[),.;!?]+$/g, "");
+}
+
+function looksLikeUrl(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    return url.hostname.includes(".") || url.hostname === "localhost";
+  } catch {
+    return false;
+  }
+}
+
+function linkFromClipboard(raw) {
+  const extracted = extractHttpUrl(raw);
+  if (extracted) return extracted;
+  const trimmed = String(raw || "").trim();
+  return looksLikeUrl(trimmed) ? trimmed : "";
+}
+
 function parseTags(raw) {
   return String(raw || "")
     .split(",")
@@ -522,43 +562,20 @@ function normalizeImported(raw) {
 const PAGES_URL = "https://ludayne.github.io/idea-dump/";
 
 function renderHelp() {
-  const origin = PAGES_URL.replace(/\/$/, "");
   $("helpArticle").innerHTML = `
-    <p class="note">iPhone home-screen apps cannot appear in the Share sheet. A Shortcut can, and it opens Idea Dump with the text and link already filled in.</p>
-    <h2>One Shortcut that asks the bucket</h2>
+    <p class="note">Save a post from X with Copy Link, then paste it into Idea Dump. Use the Home Screen app, not a Safari tab: iOS keeps those two stores separate.</p>
+    <h2>Save a post</h2>
     <ol>
-      <li>Open the <strong>Shortcuts</strong> app and tap <strong>+</strong>.</li>
-      <li>Tap the shortcut name, then <strong>Details</strong> or the info button, and turn on <strong>Show in Share Sheet</strong>. Set Receive to <strong>Text</strong>, <strong>URLs</strong>, and <strong>Safari web pages</strong>.</li>
-      <li>Add action <strong>Get URLs from Input</strong>.</li>
-      <li>Add action <strong>Get Text from Input</strong> (or <strong>Get Details of Safari Web Page</strong> → Name, if you shared a page).</li>
-      <li>Add <strong>Choose from Menu</strong> with Idea, Like, and Dislike.</li>
-      <li>In each menu branch, add <strong>URL Encode</strong> for the text, then <strong>URL</strong> using one of the patterns below, then <strong>Open URLs</strong>.</li>
-      <li>Name it <strong>Dump to Idea Dump</strong> and tap Done.</li>
+      <li>In X, tap Share, then <strong>Copy Link</strong>.</li>
+      <li>Open Idea Dump from the Home Screen.</li>
+      <li>Tap <strong>+</strong>, then pick Idea, Like, or Dislike.</li>
+      <li>Tap <strong>Paste</strong> beside Link. iPhone may show a Paste bubble; tap it.</li>
+      <li>Add a note if you want, then tap Save.</li>
     </ol>
-    <h2>URL patterns</h2>
-    <p>Idea</p>
-    <code class="url-box">${escapeHtml(origin)}/?type=idea&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
-    <p>Like</p>
-    <code class="url-box">${escapeHtml(origin)}/?type=like&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
-    <p>Dislike</p>
-    <code class="url-box">${escapeHtml(origin)}/?type=dislike&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
-    <p class="note">The capture sheet opens pre-filled. Tap Save. Add <code>&amp;save=1</code> if you want the Shortcut to save immediately.</p>
-    <h2>One Shortcut per bucket</h2>
-    <ol>
-      <li>Make three shortcuts: Dump Idea, Dump Like, Dump Dislike.</li>
-      <li>Each one takes Share Sheet input, encodes the text and URL, and opens the matching pattern above.</li>
-      <li>Turn on Show in Share Sheet for each.</li>
-    </ol>
-    <h2>From X, Instagram, or Safari</h2>
-    <ol>
-      <li>Tap Share.</li>
-      <li>Scroll the actions and tap your Idea Dump shortcut.</li>
-      <li>Pick Idea, Like, or Dislike if asked.</li>
-      <li>Idea Dump opens with the capture sheet ready. Tap Save.</li>
-    </ol>
+    <p class="note">Idea Dump lives at <code class="url-box">${escapeHtml(PAGES_URL)}</code></p>
     <h2>Add Idea Dump to the Home Screen</h2>
     <ol>
-      <li>Open this page in Safari.</li>
+      <li>Open <strong>${escapeHtml(PAGES_URL)}</strong> in Safari.</li>
       <li>Tap Share, then <strong>Add to Home Screen</strong>.</li>
       <li>Tap Add. Open Idea Dump from the new icon so it runs full screen.</li>
     </ol>
@@ -593,10 +610,14 @@ function paintChrome() {
 
 async function handleCaptureUrl() {
   const params = new URLSearchParams(location.search);
-  const type = (params.get("type") || "").toLowerCase();
-  const text = params.get("text") || params.get("title") || "";
-  const link = params.get("url") || params.get("link") || "";
-  const tags = params.get("tags") || "";
+  const type = decodeParam(params.get("type") || "").toLowerCase();
+  let text = decodeParam(params.get("text") || params.get("title") || "");
+  let link = decodeParam(params.get("url") || params.get("link") || "");
+  const tags = decodeParam(params.get("tags") || "");
+  if (!link.trim()) {
+    const fromText = extractHttpUrl(text);
+    if (fromText) link = fromText;
+  }
   const autosave = params.get("save") === "1";
   if (!type && !text && !link) return;
   history.replaceState({}, "", location.pathname);
@@ -660,6 +681,21 @@ function bind() {
   $("overlay").addEventListener("click", closeSheets);
   $("cancelCapture").addEventListener("click", closeSheets);
   $("saveCapture").addEventListener("click", saveCapture);
+  $("pasteLinkBtn").addEventListener("click", async () => {
+    let raw = "";
+    try {
+      raw = await navigator.clipboard.readText();
+    } catch {
+      toast("No link on clipboard");
+      return;
+    }
+    const link = linkFromClipboard(raw);
+    if (!link) {
+      toast("No link on clipboard");
+      return;
+    }
+    $("captureLink").value = link;
+  });
   $("confirmCancel").addEventListener("click", closeSheets);
 
   document.querySelectorAll("[data-capture]").forEach((btn) => {

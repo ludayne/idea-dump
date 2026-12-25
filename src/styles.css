@@ -839,6 +839,27 @@ html[data-theme="light"] .switch::after {
   color: var(--text);
 }
 
+.link-field {
+  grid-template-columns: 52px 1fr auto;
+}
+
+.paste-pill {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 26px;
+}
+
+.paste-pill:active {
+  background: var(--accent-soft);
+  transform: scale(0.96);
+}
+
 .tag-suggest {
   display: flex;
   flex-wrap: wrap;

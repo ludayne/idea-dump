@@ -1,4 +1,4 @@
-const CACHE = "idea-dump-v2";
+const CACHE = "idea-dump-v3";
 const BASE = new URL("./", self.location.href);
 
 function asset(path) {
