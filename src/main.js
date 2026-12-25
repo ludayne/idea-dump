@@ -162,8 +162,10 @@ function tidyEntry(entry) {
 }
 
 function decodeParam(value) {
-  let current = String(value || "");
-  for (let i = 0; i < 3; i += 1) {
+  let current = String(value ?? "");
+  for (let i = 0; i < 10; i += 1) {
+    const encoded = /%[0-9A-Fa-f]{2}/.test(current);
+    if (!encoded) break;
     try {
       const next = decodeURIComponent(current.replace(/\+/g, "%20"));
       if (next === current) break;
@@ -173,6 +175,51 @@ function decodeParam(value) {
     }
   }
   return current;
+}
+
+function firstHttpUrl(...values) {
+  for (const value of values) {
+    const decoded = decodeParam(value).trim();
+    if (!decoded) continue;
+    const extracted = extractHttpUrl(decoded);
+    if (extracted) return extracted;
+    if (looksLikeUrl(decoded)) return decoded;
+  }
+  return "";
+}
+
+function queryValue(search, name) {
+  const decoded = decodeParam(String(search || "").replace(/^\?/, ""));
+  const match = decoded.match(new RegExp(`(?:^|&)${name}=([^&]*)`, "i"));
+  return match ? decodeParam(match[1]) : "";
+}
+
+function readCaptureQuery() {
+  const rawSearch = location.search || "";
+  const decodedSearch = decodeParam(rawSearch.replace(/^\?/, ""));
+  const params = new URLSearchParams(decodedSearch);
+  const type = decodeParam(params.get("type") || queryValue(rawSearch, "type")).toLowerCase();
+  const text = decodeParam(params.get("text") || params.get("title") || queryValue(rawSearch, "text") || queryValue(rawSearch, "title"));
+  const tags = decodeParam(params.get("tags") || queryValue(rawSearch, "tags"));
+  const named = [
+    params.get("url"),
+    params.get("link"),
+    params.get("u"),
+    queryValue(rawSearch, "url"),
+    queryValue(rawSearch, "link"),
+    queryValue(rawSearch, "u"),
+    text,
+    decodedSearch,
+  ];
+  let link = firstHttpUrl(...named);
+  if (!link) link = decodeParam(params.get("url") || params.get("link") || params.get("u") || "");
+  return {
+    type,
+    text,
+    link,
+    tags,
+    autosave: params.get("save") === "1" || queryValue(rawSearch, "save") === "1",
+  };
 }
 
 function extractHttpUrl(text) {
@@ -194,11 +241,57 @@ function looksLikeUrl(value) {
   }
 }
 
+function clipboardPlainText(raw) {
+  return String(raw || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .join("\n");
+}
+
 function linkFromClipboard(raw) {
-  const extracted = extractHttpUrl(raw);
+  const text = clipboardPlainText(raw);
+  const extracted = extractHttpUrl(text);
   if (extracted) return extracted;
-  const trimmed = String(raw || "").trim();
+  const trimmed = text.trim();
   return looksLikeUrl(trimmed) ? trimmed : "";
+}
+
+async function readClipboardText() {
+  const chunks = [];
+  if (navigator.clipboard?.read) {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        for (const type of ["text/uri-list", "text/plain"]) {
+          if (!item.types?.includes(type)) continue;
+          try {
+            const blob = await item.getType(type);
+            const text = clipboardPlainText(await blob.text());
+            if (text) chunks.push(text);
+          } catch {
+            /* iOS may deny one clipboard type */
+          }
+        }
+      }
+    } catch {
+      /* Fall through to readText */
+    }
+  }
+  if (!chunks.length) {
+    try {
+      const text = clipboardPlainText(await navigator.clipboard.readText());
+      if (text) chunks.push(text);
+    } catch {
+      /* Permission or empty iOS clipboard */
+    }
+  }
+  return chunks.join("\n");
+}
+
+function promptLongPressPaste() {
+  $("captureLink").focus();
+  toast("Long-press to paste");
 }
 
 function parseTags(raw) {
@@ -490,6 +583,12 @@ function openCapture({ type = "idea", text = "", link = "", tags = "", editingId
   closeSheets();
   openOverlay();
   $("captureSheet").classList.add("open");
+  const fillLink = () => {
+    $("captureLink").value = cleanedLink;
+  };
+  fillLink();
+  requestAnimationFrame(fillLink);
+  setTimeout(fillLink, 0);
   setTimeout(() => $("captureText").focus(), 280);
 }
 
@@ -718,18 +817,18 @@ function paintChrome() {
 }
 
 async function handleCaptureUrl() {
-  const params = new URLSearchParams(location.search);
-  const type = decodeParam(params.get("type") || "").toLowerCase();
-  let text = decodeParam(params.get("text") || params.get("title") || "");
-  let link = decodeParam(params.get("url") || params.get("link") || "");
-  const tags = decodeParam(params.get("tags") || "");
+  const captured = readCaptureQuery();
+  const type = captured.type;
+  let text = captured.text;
+  let link = captured.link;
+  const tags = captured.tags;
   if (!link.trim()) {
-    const fromText = extractHttpUrl(text);
+    const fromText = firstHttpUrl(text);
     if (fromText) link = fromText;
   }
   link = normalizeLink(link) || link;
   text = noteFromEntry(text, link);
-  const autosave = params.get("save") === "1";
+  const autosave = captured.autosave;
   if (!type && !text && !link) return;
   history.replaceState({}, "", location.pathname);
   if (autosave && TYPE_META[type] && (text.trim() || link.trim())) {
@@ -748,12 +847,20 @@ async function handleCaptureUrl() {
     toast(`Saved to ${TYPE_META[type].label}`);
     return;
   }
-  if (TYPE_META[type]) {
-    openCapture({ type, text, link, tags });
-  } else {
-    openTypeSheet();
-    state._pendingShare = { text, link, tags };
-  }
+  const openFilled = () => {
+    if (TYPE_META[type]) {
+      openCapture({ type, text, link, tags });
+    } else {
+      openTypeSheet();
+      state._pendingShare = { text, link, tags };
+    }
+  };
+  openFilled();
+  requestAnimationFrame(() => {
+    if (TYPE_META[type] && $("captureSheet").classList.contains("open") && link) {
+      $("captureLink").value = normalizeLink(link) || link;
+    }
+  });
 }
 
 function bind() {
@@ -801,19 +908,13 @@ function bind() {
   $("cancelCapture").addEventListener("click", closeSheets);
   $("saveCapture").addEventListener("click", saveCapture);
   $("pasteLinkBtn").addEventListener("click", async () => {
-    let raw = "";
-    try {
-      raw = await navigator.clipboard.readText();
-    } catch {
-      toast("No link on clipboard");
-      return;
-    }
+    const raw = await readClipboardText();
     const link = linkFromClipboard(raw);
     if (!link) {
-      toast("No link on clipboard");
+      promptLongPressPaste();
       return;
     }
-    $("captureLink").value = link;
+    $("captureLink").value = normalizeLink(link) || link;
   });
   $("confirmCancel").addEventListener("click", closeSheets);
 
@@ -982,7 +1083,10 @@ async function boot() {
   setTab("home");
   await handleCaptureUrl();
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((registration) => registration.update())
+      .catch(() => {});
   }
 }
 
