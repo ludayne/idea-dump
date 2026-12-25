@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"
+    />
+    <title>Idea Dump</title>
+    <meta
+      name="description"
+      content="Dump ideas, likes, and dislikes on this device, then turn them into X posts."
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Idea Dump" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link
+      rel="apple-touch-startup-image"
+      href="./icons/splash-1179x2556.png"
+      media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)"
+    />
+    <link
+      rel="apple-touch-startup-image"
+      href="./icons/splash-1290x2796.png"
+      media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)"
+    />
+    <meta property="og:title" content="Idea Dump" />
+    <meta property="og:image" content="./og.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("idea-dump-theme") || "dark";
+          document.documentElement.setAttribute("data-theme", theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", theme === "light" ? "#ffffff" : "#000000");
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar" id="topbar">
+        <div class="topbar-inner">
+          <button class="icon-btn back-btn hidden" id="backBtn" aria-label="Back"></button>
+          <div class="brand">
+            <img class="brand-mark" src="./icons/apple-touch-icon.png" alt="" width="28" height="28" />
+            <h1 id="pageTitle">Home</h1>
+          </div>
+          <button class="icon-btn" id="themeBtn" aria-label="Toggle theme"></button>
+        </div>
+      </header>
+
+      <main class="views">
+        <section class="view" id="view-home" data-view="home">
+          <div class="capture-row" id="captureRow">
+            <button class="capture-tile idea" data-capture="idea">
+              <span class="tile-icon"></span>
+              <span>Idea</span>
+            </button>
+            <button class="capture-tile like" data-capture="like">
+              <span class="tile-icon"></span>
+              <span>Like</span>
+            </button>
+            <button class="capture-tile dislike" data-capture="dislike">
+              <span class="tile-icon"></span>
+              <span>Dislike</span>
+            </button>
+          </div>
+          <div class="section-label">Latest</div>
+          <div class="timeline" id="homeTimeline"></div>
+        </section>
+
+        <section class="view hidden" id="view-search" data-view="search">
+          <div class="search-wrap">
+            <label class="search-field">
+              <span class="search-icon"></span>
+              <input
+                id="searchInput"
+                type="search"
+                placeholder="Search ideas, likes, tags"
+                autocomplete="off"
+                enterkeyhint="search"
+              />
+            </label>
+          </div>
+          <div class="filters" id="searchFilters"></div>
+          <div class="timeline" id="searchTimeline"></div>
+        </section>
+
+        <section class="view hidden" id="view-prep" data-view="prep">
+          <div class="prep-hero">
+            <p>Pick dumps, copy a prompt, paste into any AI later.</p>
+          </div>
+          <div class="filters" id="prepFilters"></div>
+          <div class="prep-toolbar">
+            <button class="text-btn" id="selectAllBtn">Select all</button>
+            <span class="muted" id="selectedCount">0 selected</span>
+          </div>
+          <div class="timeline selectable" id="prepTimeline"></div>
+          <div class="prep-dock">
+            <button class="pill primary wide" id="copyPrepBtn">Copy for AI</button>
+            <button class="pill ghost wide" id="markUsedBtn">Mark as used</button>
+          </div>
+        </section>
+
+        <section class="view hidden" id="view-settings" data-view="settings">
+          <div class="settings-list">
+            <button class="settings-row" id="openHelpBtn">
+              <span class="settings-icon" data-icon="circle-help"></span>
+              <span class="settings-copy">
+                <strong>Share from other apps</strong>
+                <small>iPhone Shortcut for the Share sheet</small>
+              </span>
+              <span class="chevron"></span>
+            </button>
+            <div class="settings-row static">
+              <span class="settings-icon" data-icon="moon"></span>
+              <span class="settings-copy">
+                <strong>Appearance</strong>
+                <small id="themeLabel">Lights out</small>
+              </span>
+              <button class="switch" id="themeSwitch" role="switch" aria-checked="true"></button>
+            </div>
+            <button class="settings-row" id="exportJsonBtn">
+              <span class="settings-icon" data-icon="download"></span>
+              <span class="settings-copy">
+                <strong>Export JSON</strong>
+                <small>Full backup of every dump</small>
+              </span>
+            </button>
+            <button class="settings-row" id="exportMdBtn">
+              <span class="settings-icon" data-icon="file-text"></span>
+              <span class="settings-copy">
+                <strong>Export Markdown</strong>
+                <small>Readable notes for later</small>
+              </span>
+            </button>
+            <button class="settings-row" id="importJsonBtn">
+              <span class="settings-icon" data-icon="upload"></span>
+              <span class="settings-copy">
+                <strong>Import JSON</strong>
+                <small>Restore or move to a new phone</small>
+              </span>
+            </button>
+            <div class="settings-note">
+              Everything stays on this iPhone. No account, no cloud, works offline after the first
+              visit.
+            </div>
+          </div>
+        </section>
+
+        <section class="view hidden" id="view-help" data-view="help">
+          <article class="help" id="helpArticle"></article>
+        </section>
+      </main>
+
+      <button class="fab" id="fab" aria-label="New dump"></button>
+
+      <nav class="tabbar" id="tabbar">
+        <button class="tab active" data-tab="home"><span class="tab-icon"></span><span>Home</span></button>
+        <button class="tab" data-tab="search"><span class="tab-icon"></span><span>Search</span></button>
+        <button class="tab" data-tab="prep"><span class="tab-icon"></span><span>Post prep</span></button>
+        <button class="tab" data-tab="settings"><span class="tab-icon"></span><span>Settings</span></button>
+      </nav>
+    </div>
+
+    <div class="overlay" id="overlay"></div>
+
+    <div class="sheet" id="typeSheet" role="dialog" aria-modal="true" aria-labelledby="typeSheetTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="typeSheetTitle">Dump something</h2>
+        <button class="icon-btn" id="closeTypeSheet" aria-label="Close"></button>
+      </div>
+      <div class="type-choices">
+        <button class="type-choice idea" data-capture="idea">
+          <span class="avatar idea"></span>
+          <span>
+            <strong>Idea</strong>
+            <small>A thought worth posting later</small>
+          </span>
+        </button>
+        <button class="type-choice like" data-capture="like">
+          <span class="avatar like"></span>
+          <span>
+            <strong>Like</strong>
+            <small>Something you want more of</small>
+          </span>
+        </button>
+        <button class="type-choice dislike" data-capture="dislike">
+          <span class="avatar dislike"></span>
+          <span>
+            <strong>Dislike</strong>
+            <small>Something to push against</small>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sheet tall" id="captureSheet" role="dialog" aria-modal="true" aria-labelledby="captureTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head capture-head">
+        <button class="text-btn" id="cancelCapture">Cancel</button>
+        <h2 id="captureTitle">Idea</h2>
+        <button class="pill primary compact" id="saveCapture">Save</button>
+      </div>
+      <div class="capture-body">
+        <div class="type-switch" id="typeSwitch"></div>
+        <textarea
+          id="captureText"
+          rows="6"
+          placeholder="What's on your mind?"
+          maxlength="4000"
+        ></textarea>
+        <label class="field">
+          <span>Link</span>
+          <input id="captureLink" type="url" inputmode="url" placeholder="Optional URL" />
+        </label>
+        <label class="field">
+          <span>Tags</span>
+          <input id="captureTags" type="text" placeholder="comma, separated, tags" autocomplete="off" />
+        </label>
+        <div class="tag-suggest" id="tagSuggest"></div>
+      </div>
+    </div>
+
+    <div class="sheet" id="actionSheet" role="dialog" aria-modal="true" aria-labelledby="actionTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="actionTitle">Dump</h2>
+        <button class="icon-btn" id="closeActionSheet" aria-label="Close"></button>
+      </div>
+      <p class="action-date" id="actionDate"></p>
+      <div class="action-list">
+        <button class="action-row" id="actionUsed"></button>
+        <button class="action-row" id="actionEdit"></button>
+        <button class="action-row danger" id="actionDelete"></button>
+      </div>
+    </div>
+
+    <div class="sheet" id="confirmSheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle"></div>
+      <div class="confirm-body">
+        <h2 id="confirmTitle">Delete this dump?</h2>
+        <p id="confirmText">This cannot be undone.</p>
+        <button class="pill danger wide" id="confirmOk">Delete</button>
+        <button class="pill ghost wide" id="confirmCancel">Cancel</button>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+    <input type="file" id="importFile" accept="application/json,.json" hidden />
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

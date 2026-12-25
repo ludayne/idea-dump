@@ -1,0 +1,834 @@
+import { deleteEntry, getAllEntries, newId, putEntry, replaceAll } from "./db.js";
+import { icon, TYPE_META } from "./icons.js";
+
+const THEME_KEY = "idea-dump-theme";
+const HIDE_USED_KEY = "idea-dump-hide-used";
+
+const state = {
+  tab: "home",
+  entries: [],
+  query: "",
+  searchType: "all",
+  searchTag: "",
+  prepType: "all",
+  prepTag: "",
+  hideUsed: localStorage.getItem(HIDE_USED_KEY) === "1",
+  selected: new Set(),
+  editingId: null,
+  captureType: "idea",
+  pendingDeleteId: null,
+  confirmMode: "delete",
+  helpFrom: "settings",
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function haptic() {
+  try {
+    navigator.vibrate?.(8);
+  } catch {
+    /* iOS ignores this */
+  }
+}
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem(THEME_KEY, theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "light" ? "#ffffff" : "#000000");
+  $("themeBtn").innerHTML = icon(theme === "light" ? "moon" : "sun", 20);
+  $("themeLabel").textContent = theme === "light" ? "Default white" : "Lights out";
+  $("themeSwitch").setAttribute("aria-checked", theme === "dark" ? "true" : "false");
+}
+
+function dubaiParts(iso) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dubai",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(iso));
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  return {
+    date: `${get("day")}-${get("month")}-${get("year")}`,
+    time: `${get("hour")}:${get("minute")}`,
+  };
+}
+
+function formatDubai(iso) {
+  const { date, time } = dubaiParts(iso);
+  return `${date} ${time}`;
+}
+
+function relativeTime(iso) {
+  const then = new Date(iso).getTime();
+  const delta = Math.max(0, Date.now() - then);
+  const sec = Math.floor(delta / 1000);
+  if (sec < 45) return "now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const day = Math.floor(hr / 24);
+  if (day < 7) return `${day}d`;
+  return dubaiParts(iso).date;
+}
+
+function normalizeLink(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  const withProto = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  try {
+    const url = new URL(withProto);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.href;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function parseTags(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((t) => t.trim().replace(/^#/, ""))
+    .filter(Boolean)
+    .filter((tag, i, arr) => arr.findIndex((x) => x.toLowerCase() === tag.toLowerCase()) === i);
+}
+
+function allTags() {
+  const counts = new Map();
+  for (const entry of state.entries) {
+    for (const tag of entry.tags || []) {
+      const key = tag.toLowerCase();
+      const prev = counts.get(key) || { tag, n: 0 };
+      prev.n += 1;
+      counts.set(key, prev);
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
+}
+
+function matchesFilters(entry, { type, tag, useSearch }) {
+  if (type !== "all" && entry.type !== type) return false;
+  if (tag && !(entry.tags || []).some((t) => t.toLowerCase() === tag.toLowerCase())) {
+    return false;
+  }
+  if (state.hideUsed && entry.used) return false;
+  if (useSearch && state.query) {
+    const hay = `${entry.text} ${entry.link} ${(entry.tags || []).join(" ")} ${entry.type}`.toLowerCase();
+    if (!hay.includes(state.query.toLowerCase())) return false;
+  }
+  return true;
+}
+
+function visibleEntries(kind) {
+  if (kind === "home") return state.entries.filter((e) => !(state.hideUsed && e.used));
+  if (kind === "search") {
+    return state.entries.filter((e) =>
+      matchesFilters(e, { type: state.searchType, tag: state.searchTag, useSearch: true })
+    );
+  }
+  return state.entries.filter((e) =>
+    matchesFilters(e, { type: state.prepType, tag: state.prepTag, useSearch: false })
+  );
+}
+
+function hostOf(link) {
+  try {
+    return new URL(link).hostname.replace(/^www\./, "");
+  } catch {
+    return link;
+  }
+}
+
+function linkTitle(link) {
+  try {
+    const url = new URL(link);
+    const host = url.hostname.replace(/^www\./, "");
+    const path = `${url.pathname}${url.search}`.replace(/\/$/, "");
+    return path ? `${host}${path}` : host;
+  } catch {
+    return link;
+  }
+}
+
+function renderPost(entry, { selectable = false } = {}) {
+  const meta = TYPE_META[entry.type] || TYPE_META.idea;
+  const selected = state.selected.has(entry.id);
+  const link = entry.link
+    ? `<a class="link-chip" href="${escapeHtml(entry.link)}" target="_blank" rel="noopener noreferrer">
+        ${icon("link", 16)}
+        <span>
+          <span class="path">${escapeHtml(linkTitle(entry.link))}</span>
+          <span class="host">${escapeHtml(hostOf(entry.link))}</span>
+        </span>
+      </a>`
+    : "";
+  const tags = (entry.tags || []).length
+    ? `<div class="tags">${entry.tags.map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}</div>`
+    : "";
+  const select = selectable
+    ? `<span class="select-box">${icon("check", 14)}</span>`
+    : "";
+  return `<article class="post ${entry.used ? "used" : ""} ${selected ? "selected" : ""}" data-id="${escapeHtml(entry.id)}">
+    ${select}
+    <div class="avatar ${escapeHtml(entry.type)}">${icon(meta.icon, 18)}</div>
+    <div class="post-main">
+      <div class="post-meta">
+        <strong>${escapeHtml(meta.label)}</strong>
+        <span class="dot">·</span>
+        <span>${escapeHtml(relativeTime(entry.createdAt))}</span>
+        ${entry.used ? `<span class="used-badge">Used</span>` : ""}
+        <span class="grow"></span>
+        <button class="more-btn" data-more="1" aria-label="More">${icon("ellipsis", 18)}</button>
+      </div>
+      <p class="post-text">${escapeHtml(entry.text || (entry.link ? entry.link : ""))}</p>
+      ${link}
+      ${tags}
+      <span class="post-date">${escapeHtml(formatDubai(entry.createdAt))} GST</span>
+    </div>
+  </article>`;
+}
+
+function emptyState(title, body) {
+  return `<div class="empty"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(body)}</p></div>`;
+}
+
+function renderFilters(targetId, kind) {
+  const tags = allTags();
+  const typeFilter = kind === "prep" ? state.prepType : state.searchType;
+  const tagFilter = kind === "prep" ? state.prepTag : state.searchTag;
+  const types = [
+    ["all", "All"],
+    ["idea", "Idea"],
+    ["like", "Like"],
+    ["dislike", "Dislike"],
+  ];
+  const typeChips = types
+    .map(
+      ([id, label]) =>
+        `<button class="chip ${typeFilter === id ? "active" : ""}" data-type="${id}">${label}</button>`
+    )
+    .join("");
+  const tagChips = tags
+    .slice(0, 12)
+    .map(
+      ({ tag }) =>
+        `<button class="chip ${tagFilter.toLowerCase() === tag.toLowerCase() ? "active" : ""}" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</button>`
+    )
+    .join("");
+  const usedChip = `<button class="chip ${state.hideUsed ? "active" : ""}" data-hide-used="1">${state.hideUsed ? "Hiding used" : "Hide used"}</button>`;
+  $(targetId).innerHTML = `${typeChips}${usedChip}${tagChips}`;
+}
+
+function renderTimelines() {
+  const home = visibleEntries("home");
+  $("homeTimeline").innerHTML = home.length
+    ? home.map((e) => renderPost(e)).join("")
+    : emptyState("Dump the first one", "Tap Idea, Like, or Dislike. It stays on this phone.");
+
+  const search = visibleEntries("search");
+  $("searchTimeline").innerHTML = search.length
+    ? search.map((e) => renderPost(e)).join("")
+    : emptyState("No matches", "Try another word, type, or tag.");
+
+  const prep = visibleEntries("prep");
+  $("prepTimeline").innerHTML = prep.length
+    ? prep.map((e) => renderPost(e, { selectable: true })).join("")
+    : emptyState("Nothing to prep", "Capture a few dumps, then come back to write posts.");
+
+  $("selectedCount").textContent = `${state.selected.size} selected`;
+  renderFilters("searchFilters", "search");
+  renderFilters("prepFilters", "prep");
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  const titles = { home: "Home", search: "Search", prep: "Post prep", settings: "Settings", help: "Help" };
+  $("pageTitle").textContent = titles[tab] || "Idea Dump";
+  document.querySelectorAll(".view").forEach((view) => {
+    view.classList.toggle("hidden", view.dataset.view !== tab);
+  });
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
+  });
+  $("backBtn").classList.toggle("hidden", tab !== "help");
+  $("fab").classList.toggle("hidden", tab === "help" || tab === "prep");
+  if (tab !== "help") window.scrollTo(0, 0);
+}
+
+function openOverlay() {
+  $("toast").classList.remove("show");
+  $("overlay").classList.add("open");
+  document.body.style.overflow = "hidden";
+}
+
+function closeSheets() {
+  ["typeSheet", "captureSheet", "confirmSheet", "actionSheet"].forEach((id) => $(id).classList.remove("open"));
+  $("overlay").classList.remove("open");
+  document.body.style.overflow = "";
+}
+
+function openActionSheet(entry) {
+  state.actionId = entry.id;
+  const meta = TYPE_META[entry.type] || TYPE_META.idea;
+  $("actionTitle").textContent = meta.label;
+  $("actionDate").textContent = `${formatDubai(entry.createdAt)} Dubai`;
+  $("actionUsed").textContent = entry.used ? "Mark as unused" : "Mark as used";
+  $("actionEdit").textContent = "Edit";
+  $("actionDelete").textContent = "Delete";
+  closeSheets();
+  openOverlay();
+  $("actionSheet").classList.add("open");
+}
+
+function openTypeSheet() {
+  haptic();
+  closeSheets();
+  openOverlay();
+  $("typeSheet").classList.add("open");
+}
+
+function fillTypeSwitch() {
+  $("typeSwitch").innerHTML = ["idea", "like", "dislike"]
+    .map(
+      (type) =>
+        `<button type="button" data-type="${type}" class="${state.captureType === type ? "active" : ""}">${TYPE_META[type].label}</button>`
+    )
+    .join("");
+}
+
+function renderTagSuggest() {
+  const current = parseTags($("captureTags").value).map((t) => t.toLowerCase());
+  const typed = $("captureTags").value.split(",").pop().trim().replace(/^#/, "").toLowerCase();
+  const suggestions = allTags()
+    .filter(({ tag }) => !current.includes(tag.toLowerCase()))
+    .filter(({ tag }) => !typed || tag.toLowerCase().includes(typed))
+    .slice(0, 8);
+  $("tagSuggest").innerHTML = suggestions
+    .map(({ tag }) => `<button type="button" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</button>`)
+    .join("");
+}
+
+function openCapture({ type = "idea", text = "", link = "", tags = "", editingId = null } = {}) {
+  haptic();
+  state.captureType = TYPE_META[type] ? type : "idea";
+  state.editingId = editingId;
+  $("captureTitle").textContent = editingId ? `Edit ${TYPE_META[state.captureType].label}` : TYPE_META[state.captureType].label;
+  $("saveCapture").textContent = editingId ? "Save" : "Save";
+  $("captureText").value = text;
+  $("captureLink").value = link;
+  $("captureTags").value = Array.isArray(tags) ? tags.join(", ") : tags;
+  fillTypeSwitch();
+  renderTagSuggest();
+  closeSheets();
+  openOverlay();
+  $("captureSheet").classList.add("open");
+  setTimeout(() => $("captureText").focus(), 280);
+}
+
+async function saveCapture() {
+  const text = $("captureText").value.trim();
+  const link = normalizeLink($("captureLink").value);
+  const tags = parseTags($("captureTags").value);
+  if (!text && !link) {
+    toast("Add a note or a link");
+    return;
+  }
+  const now = new Date().toISOString();
+  if (state.editingId) {
+    const existing = state.entries.find((e) => e.id === state.editingId);
+    if (!existing) return;
+    const updated = {
+      ...existing,
+      type: state.captureType,
+      text,
+      link,
+      tags,
+      updatedAt: now,
+    };
+    await putEntry(updated);
+    toast("Updated");
+  } else {
+    await putEntry({
+      id: newId(),
+      type: state.captureType,
+      text,
+      link,
+      tags,
+      createdAt: now,
+      updatedAt: now,
+      used: false,
+    });
+    toast(`Saved to ${TYPE_META[state.captureType].label}`);
+  }
+  closeSheets();
+  await refresh();
+}
+
+function openConfirm({ title, text, ok, mode, id = null }) {
+  state.confirmMode = mode;
+  state.pendingDeleteId = id;
+  $("confirmTitle").textContent = title;
+  $("confirmText").textContent = text;
+  $("confirmOk").textContent = ok;
+  $("confirmOk").classList.toggle("danger", mode === "delete");
+  $("confirmOk").classList.toggle("primary", mode !== "delete");
+  closeSheets();
+  openOverlay();
+  $("confirmSheet").classList.add("open");
+}
+
+async function refresh() {
+  state.entries = await getAllEntries();
+  renderTimelines();
+}
+
+function downloadBlob(filename, blob) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: filename }).catch(() => fallbackDownload(filename, blob));
+    return;
+  }
+  fallbackDownload(filename, blob);
+}
+
+function fallbackDownload(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportPayload() {
+  return {
+    app: "Idea Dump",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    entries: state.entries,
+  };
+}
+
+function toMarkdown() {
+  const groups = { idea: [], like: [], dislike: [] };
+  for (const entry of state.entries) groups[entry.type]?.push(entry);
+  const lines = ["# Idea Dump", "", `Exported ${formatDubai(new Date().toISOString())} Dubai`, ""];
+  for (const type of ["idea", "like", "dislike"]) {
+    lines.push(`## ${TYPE_META[type].label}s`, "");
+    if (!groups[type].length) {
+      lines.push("_None_", "");
+      continue;
+    }
+    for (const entry of groups[type]) {
+      lines.push(`- ${entry.text || "(link only)"}`);
+      if (entry.link) lines.push(`  - Link: ${entry.link}`);
+      if (entry.tags?.length) lines.push(`  - Tags: ${entry.tags.join(", ")}`);
+      lines.push(`  - ${formatDubai(entry.createdAt)} Dubai${entry.used ? " · used" : ""}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+function prepText(entries) {
+  const groups = { idea: [], like: [], dislike: [] };
+  for (const entry of entries) groups[entry.type]?.push(entry);
+  const lines = ["Idea Dump — post prep", `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`, ""];
+  for (const type of ["idea", "like", "dislike"]) {
+    if (!groups[type].length) continue;
+    lines.push(TYPE_META[type].label.toUpperCase() + "S");
+    for (const entry of groups[type]) {
+      lines.push(`- ${entry.text || "(no text)"}`);
+      if (entry.link) lines.push(`  Link: ${entry.link}`);
+      if (entry.tags?.length) lines.push(`  Tags: ${entry.tags.join(", ")}`);
+      lines.push(`  Captured: ${formatDubai(entry.createdAt)} Dubai`);
+    }
+    lines.push("");
+  }
+  lines.push("---");
+  lines.push(
+    "Turn these likes, dislikes and ideas into witty, never-hateful X post ideas in my voice. Keep them short enough to post. Do not invent facts I did not give you. Give me 8 options I can paste."
+  );
+  return lines.join("\n");
+}
+
+async function copyPrep() {
+  const chosen = state.entries.filter((e) => state.selected.has(e.id));
+  if (!chosen.length) {
+    toast("Select at least one dump");
+    return;
+  }
+  const text = prepText(chosen);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied. Paste into any AI.");
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+    toast("Copied. Paste into any AI.");
+  }
+}
+
+function normalizeImported(raw) {
+  const list = Array.isArray(raw) ? raw : raw?.entries;
+  if (!Array.isArray(list)) throw new Error("JSON must be an array or an Idea Dump backup.");
+  return list.map((item, index) => {
+    const type = TYPE_META[item.type] ? item.type : null;
+    if (!type) throw new Error(`Entry ${index + 1} is missing a valid type.`);
+    const createdAt = item.createdAt && !Number.isNaN(Date.parse(item.createdAt)) ? item.createdAt : new Date().toISOString();
+    return {
+      id: item.id || newId(),
+      type,
+      text: String(item.text || ""),
+      link: normalizeLink(item.link || item.url || ""),
+      tags: Array.isArray(item.tags) ? item.tags.map(String) : parseTags(item.tags || ""),
+      createdAt,
+      updatedAt: item.updatedAt || createdAt,
+      used: Boolean(item.used),
+    };
+  });
+}
+
+const PAGES_URL = "https://ludayne.github.io/idea-dump/";
+
+function renderHelp() {
+  const origin = PAGES_URL.replace(/\/$/, "");
+  $("helpArticle").innerHTML = `
+    <p class="note">iPhone home-screen apps cannot appear in the Share sheet. A Shortcut can, and it opens Idea Dump with the text and link already filled in.</p>
+    <h2>One Shortcut that asks the bucket</h2>
+    <ol>
+      <li>Open the <strong>Shortcuts</strong> app and tap <strong>+</strong>.</li>
+      <li>Tap the shortcut name, then <strong>Details</strong> or the info button, and turn on <strong>Show in Share Sheet</strong>. Set Receive to <strong>Text</strong>, <strong>URLs</strong>, and <strong>Safari web pages</strong>.</li>
+      <li>Add action <strong>Get URLs from Input</strong>.</li>
+      <li>Add action <strong>Get Text from Input</strong> (or <strong>Get Details of Safari Web Page</strong> → Name, if you shared a page).</li>
+      <li>Add <strong>Choose from Menu</strong> with Idea, Like, and Dislike.</li>
+      <li>In each menu branch, add <strong>URL Encode</strong> for the text, then <strong>URL</strong> using one of the patterns below, then <strong>Open URLs</strong>.</li>
+      <li>Name it <strong>Dump to Idea Dump</strong> and tap Done.</li>
+    </ol>
+    <h2>URL patterns</h2>
+    <p>Idea</p>
+    <code class="url-box">${escapeHtml(origin)}/?type=idea&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
+    <p>Like</p>
+    <code class="url-box">${escapeHtml(origin)}/?type=like&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
+    <p>Dislike</p>
+    <code class="url-box">${escapeHtml(origin)}/?type=dislike&amp;text=ENCODED_TEXT&amp;url=ENCODED_URL</code>
+    <p class="note">The capture sheet opens pre-filled. Tap Save. Add <code>&amp;save=1</code> if you want the Shortcut to save immediately.</p>
+    <h2>One Shortcut per bucket</h2>
+    <ol>
+      <li>Make three shortcuts: Dump Idea, Dump Like, Dump Dislike.</li>
+      <li>Each one takes Share Sheet input, encodes the text and URL, and opens the matching pattern above.</li>
+      <li>Turn on Show in Share Sheet for each.</li>
+    </ol>
+    <h2>From X, Instagram, or Safari</h2>
+    <ol>
+      <li>Tap Share.</li>
+      <li>Scroll the actions and tap your Idea Dump shortcut.</li>
+      <li>Pick Idea, Like, or Dislike if asked.</li>
+      <li>Idea Dump opens with the capture sheet ready. Tap Save.</li>
+    </ol>
+    <h2>Add Idea Dump to the Home Screen</h2>
+    <ol>
+      <li>Open this page in Safari.</li>
+      <li>Tap Share, then <strong>Add to Home Screen</strong>.</li>
+      <li>Tap Add. Open Idea Dump from the new icon so it runs full screen.</li>
+    </ol>
+  `;
+}
+
+function paintChrome() {
+  $("backBtn").innerHTML = icon("chevron-left", 22);
+  $("closeTypeSheet").innerHTML = icon("x", 18);
+  $("closeActionSheet").innerHTML = icon("x", 18);
+  $("fab").innerHTML = icon("plus", 26);
+  document.querySelector('.tab[data-tab="home"] .tab-icon').innerHTML = icon("home", 24);
+  document.querySelector('.tab[data-tab="search"] .tab-icon').innerHTML = icon("search", 24);
+  document.querySelector('.tab[data-tab="prep"] .tab-icon').innerHTML = icon("sparkles", 24);
+  document.querySelector('.tab[data-tab="settings"] .tab-icon').innerHTML = icon("settings", 24);
+  document.querySelector(".search-icon").innerHTML = icon("search", 18);
+  document.querySelectorAll(".capture-tile").forEach((btn) => {
+    const type = btn.dataset.capture;
+    btn.querySelector(".tile-icon").innerHTML = icon(TYPE_META[type].icon, 18);
+  });
+  document.querySelectorAll(".type-choice").forEach((btn) => {
+    const type = btn.dataset.capture;
+    btn.querySelector(".avatar").innerHTML = icon(TYPE_META[type].icon, 20);
+  });
+  document.querySelectorAll(".settings-icon").forEach((el) => {
+    el.innerHTML = icon(el.dataset.icon, 18);
+  });
+  document.querySelectorAll(".chevron").forEach((el) => {
+    el.innerHTML = icon("chevron-right", 18);
+  });
+}
+
+async function handleCaptureUrl() {
+  const params = new URLSearchParams(location.search);
+  const type = (params.get("type") || "").toLowerCase();
+  const text = params.get("text") || params.get("title") || "";
+  const link = params.get("url") || params.get("link") || "";
+  const tags = params.get("tags") || "";
+  const autosave = params.get("save") === "1";
+  if (!type && !text && !link) return;
+  history.replaceState({}, "", location.pathname);
+  if (autosave && TYPE_META[type] && (text.trim() || link.trim())) {
+    const now = new Date().toISOString();
+    await putEntry({
+      id: newId(),
+      type,
+      text: text.trim(),
+      link: normalizeLink(link),
+      tags: parseTags(tags),
+      createdAt: now,
+      updatedAt: now,
+      used: false,
+    });
+    await refresh();
+    toast(`Saved to ${TYPE_META[type].label}`);
+    return;
+  }
+  if (TYPE_META[type]) {
+    openCapture({ type, text, link, tags });
+  } else {
+    openTypeSheet();
+    state._pendingShare = { text, link, tags };
+  }
+}
+
+function bind() {
+  $("themeBtn").addEventListener("click", () => applyTheme(currentTheme() === "dark" ? "light" : "dark"));
+  $("themeSwitch").addEventListener("click", () => applyTheme(currentTheme() === "dark" ? "light" : "dark"));
+  $("fab").addEventListener("click", openTypeSheet);
+  $("closeTypeSheet").addEventListener("click", closeSheets);
+  $("closeActionSheet").addEventListener("click", closeSheets);
+  $("actionUsed").addEventListener("click", async () => {
+    const entry = state.entries.find((e) => e.id === state.actionId);
+    if (!entry) return;
+    await putEntry({ ...entry, used: !entry.used, updatedAt: new Date().toISOString() });
+    closeSheets();
+    await refresh();
+  });
+  $("actionEdit").addEventListener("click", () => {
+    const entry = state.entries.find((e) => e.id === state.actionId);
+    if (!entry) return;
+    openCapture({
+      type: entry.type,
+      text: entry.text,
+      link: entry.link,
+      tags: entry.tags,
+      editingId: entry.id,
+    });
+  });
+  $("actionDelete").addEventListener("click", () => {
+    openConfirm({
+      title: "Delete this dump?",
+      text: "This stays gone. Export a backup first if you might want it later.",
+      ok: "Delete",
+      mode: "delete",
+      id: state.actionId,
+    });
+  });
+  $("overlay").addEventListener("click", closeSheets);
+  $("cancelCapture").addEventListener("click", closeSheets);
+  $("saveCapture").addEventListener("click", saveCapture);
+  $("confirmCancel").addEventListener("click", closeSheets);
+
+  document.querySelectorAll("[data-capture]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pending = state._pendingShare || {};
+      state._pendingShare = null;
+      openCapture({ type: btn.dataset.capture, ...pending });
+    });
+  });
+
+  $("typeSwitch").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-type]");
+    if (!btn) return;
+    state.captureType = btn.dataset.type;
+    $("captureTitle").textContent = state.editingId
+      ? `Edit ${TYPE_META[state.captureType].label}`
+      : TYPE_META[state.captureType].label;
+    fillTypeSwitch();
+  });
+
+  $("captureTags").addEventListener("input", renderTagSuggest);
+  $("tagSuggest").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-tag]");
+    if (!btn) return;
+    const tags = parseTags($("captureTags").value);
+    const typed = $("captureTags").value;
+    const parts = typed.split(",");
+    if (typed.trim() && !typed.trim().endsWith(",")) parts.pop();
+    const next = parseTags([...parts, btn.dataset.tag].join(","));
+    $("captureTags").value = next.join(", ");
+    renderTagSuggest();
+    $("captureTags").focus();
+  });
+
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => setTab(btn.dataset.tab));
+  });
+
+  $("backBtn").addEventListener("click", () => setTab(state.helpFrom || "settings"));
+  $("openHelpBtn").addEventListener("click", () => {
+    state.helpFrom = "settings";
+    renderHelp();
+    setTab("help");
+  });
+
+  $("searchInput").addEventListener("input", (event) => {
+    state.query = event.target.value;
+    renderTimelines();
+  });
+
+  function onFilterClick(kind, event) {
+    const typeBtn = event.target.closest("[data-type]");
+    const tagBtn = event.target.closest("[data-tag]");
+    const usedBtn = event.target.closest("[data-hide-used]");
+    const typeKey = kind === "prep" ? "prepType" : "searchType";
+    const tagKey = kind === "prep" ? "prepTag" : "searchTag";
+    if (typeBtn) state[typeKey] = typeBtn.dataset.type;
+    if (tagBtn) {
+      state[tagKey] = state[tagKey].toLowerCase() === tagBtn.dataset.tag.toLowerCase() ? "" : tagBtn.dataset.tag;
+    }
+    if (usedBtn) {
+      state.hideUsed = !state.hideUsed;
+      localStorage.setItem(HIDE_USED_KEY, state.hideUsed ? "1" : "0");
+    }
+    renderTimelines();
+  }
+  $("searchFilters").addEventListener("click", (event) => onFilterClick("search", event));
+  $("prepFilters").addEventListener("click", (event) => onFilterClick("prep", event));
+
+  document.querySelector(".views").addEventListener("click", async (event) => {
+    const post = event.target.closest(".post");
+    if (!post) return;
+    const id = post.dataset.id;
+    const entry = state.entries.find((e) => e.id === id);
+    if (!entry) return;
+    if (event.target.closest("[data-more]")) {
+      openActionSheet(entry);
+      return;
+    }
+    if (event.target.closest("a")) return;
+    if (state.tab === "prep") {
+      if (state.selected.has(id)) state.selected.delete(id);
+      else state.selected.add(id);
+      renderTimelines();
+    }
+  });
+
+  $("selectAllBtn").addEventListener("click", () => {
+    const ids = visibleEntries("prep").map((e) => e.id);
+    const allSelected = ids.length && ids.every((id) => state.selected.has(id));
+    if (allSelected) ids.forEach((id) => state.selected.delete(id));
+    else ids.forEach((id) => state.selected.add(id));
+    $("selectAllBtn").textContent = allSelected ? "Select all" : "Clear";
+    renderTimelines();
+  });
+
+  $("copyPrepBtn").addEventListener("click", copyPrep);
+  $("markUsedBtn").addEventListener("click", async () => {
+    const ids = [...state.selected];
+    if (!ids.length) {
+      toast("Select at least one dump");
+      return;
+    }
+    for (const id of ids) {
+      const entry = state.entries.find((e) => e.id === id);
+      if (entry) await putEntry({ ...entry, used: true, updatedAt: new Date().toISOString() });
+    }
+    state.selected.clear();
+    await refresh();
+    toast("Marked as used");
+  });
+
+  $("confirmOk").addEventListener("click", async () => {
+    if (state.confirmMode === "delete" && state.pendingDeleteId) {
+      await deleteEntry(state.pendingDeleteId);
+      state.selected.delete(state.pendingDeleteId);
+      closeSheets();
+      await refresh();
+      toast("Deleted");
+    }
+    if (state.confirmMode === "import" && state._importEntries) {
+      await replaceAll(state._importEntries);
+      state._importEntries = null;
+      closeSheets();
+      await refresh();
+      toast("Backup restored");
+    }
+  });
+
+  $("exportJsonBtn").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(exportPayload(), null, 2)], { type: "application/json" });
+    downloadBlob("idea-dump-backup.json", blob);
+  });
+  $("exportMdBtn").addEventListener("click", () => {
+    const blob = new Blob([toMarkdown()], { type: "text/markdown" });
+    downloadBlob("idea-dump.md", blob);
+  });
+  $("importJsonBtn").addEventListener("click", () => $("importFile").click());
+  $("importFile").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const entries = normalizeImported(parsed);
+      state._importEntries = entries;
+      openConfirm({
+        title: "Replace everything with this backup?",
+        text: `${entries.length} dumps will replace what is on this phone.`,
+        ok: "Restore",
+        mode: "import",
+      });
+    } catch (err) {
+      toast(err.message || "Could not read that JSON");
+    }
+  });
+}
+
+async function boot() {
+  paintChrome();
+  applyTheme(localStorage.getItem(THEME_KEY) || "dark");
+  bind();
+  renderHelp();
+  await refresh();
+  setTab("home");
+  await handleCaptureUrl();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+}
+
+boot();
